@@ -5,6 +5,8 @@ from datetime import datetime, timedelta, timezone
 from sqlalchemy import create_engine, select
 from sqlalchemy.orm import sessionmaker
 
+import app.scheduler as scheduler_module
+from app.config import settings
 from app.models import Base, Task, TaskLog
 from app.scheduler import Scheduler, cleanup_task_logs, mark_stale_doing_as_blocked
 
@@ -261,3 +263,43 @@ def test_scheduler_runs_log_cleanup_hourly(tmp_path):
         assert remaining is None
 
     engine.dispose()
+
+
+def test_scheduler_cleanup_failure_does_not_break_tick(monkeypatch, tmp_path):
+    engine, SessionLocal = _build_session_factory(tmp_path, "recovery_cleanup_failure.db")
+    now = datetime.now(timezone.utc)
+    todo_id = _insert_task(SessionLocal, title="todo-after-cleanup-failure", status="todo", attempt=0)
+
+    clock = _FakeClock(start=0.0)
+    scheduler = Scheduler(
+        session_factory=SessionLocal,
+        execute_fn=_ExecuteSpy(),
+        monotonic_fn=clock.monotonic,
+        now_fn=lambda: now,
+        startup_grace_sec=0,
+        cleanup_interval_sec=0,
+    )
+
+    logger_messages = []
+
+    def _raising_cleanup(*_args, **_kwargs):
+        raise RuntimeError("cleanup boom")
+
+    class _LoggerSpy:
+        def exception(self, msg, *args):
+            logger_messages.append(msg % args if args else msg)
+
+    monkeypatch.setattr(scheduler_module, "cleanup_task_logs", _raising_cleanup)
+    monkeypatch.setattr(scheduler_module, "logger", _LoggerSpy())
+
+    claimed_task_id = scheduler.tick()
+
+    assert claimed_task_id == todo_id
+    assert any("cleanup_task_logs failed" in msg for msg in logger_messages)
+
+    engine.dispose()
+
+
+def test_settings_defaults_match_task5_spec():
+    assert settings.stale_doing_sec == 60
+    assert settings.task_timeout_sec == 7200

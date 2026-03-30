@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import time
 from datetime import datetime, timedelta, timezone
 from typing import Callable
@@ -11,6 +12,9 @@ from app.config import settings
 from app.executor import RunnerTaskSpec, execute_task
 from app.models import Task
 from app.repository import claim_next_todo_task
+
+
+logger = logging.getLogger(__name__)
 
 
 def _utc_now() -> datetime:
@@ -131,9 +135,13 @@ class Scheduler:
                 )
 
         if now_mono >= self.next_cleanup_at_mono:
-            with self.session_factory() as session:
-                cleanup_task_logs(session, now=now)
-            self.next_cleanup_at_mono = now_mono + self.cleanup_interval_sec
+            try:
+                with self.session_factory() as session:
+                    cleanup_task_logs(session, now=now)
+            except Exception:
+                logger.exception("cleanup_task_logs failed")
+            finally:
+                self.next_cleanup_at_mono = now_mono + self.cleanup_interval_sec
 
         with self.session_factory() as session:
             doing_exists = (

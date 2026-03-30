@@ -1,5 +1,7 @@
+import uuid
 from datetime import timezone
 
+import app.db  # noqa: F401
 from sqlalchemy import create_engine, inspect, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -39,6 +41,49 @@ def test_task_logs_table_has_required_index():
     log_indexes = {idx["name"] for idx in inspector.get_indexes("task_logs")}
 
     assert "idx_task_logs_task_id_id" in log_indexes
+
+
+def test_task_logs_insert_rejects_nonexistent_task_id():
+    engine = create_engine("sqlite+pysqlite:///:memory:", future=True)
+    Base.metadata.create_all(engine)
+
+    with Session(engine) as session:
+        session.add(
+            TaskLog(
+                task_id=str(uuid.uuid4()),
+                level="info",
+                source="scheduler",
+                message="orphan log",
+            )
+        )
+        try:
+            session.commit()
+            assert False, "expected foreign key constraint to reject orphan task_log"
+        except IntegrityError:
+            session.rollback()
+
+
+def test_deleting_task_row_cascades_to_task_logs():
+    engine = create_engine("sqlite+pysqlite:///:memory:", future=True)
+    Base.metadata.create_all(engine)
+
+    with Session(engine) as session:
+        task = Task(title="t", prompt="p", runner="claude")
+        session.add(task)
+        session.flush()
+        task_id = task.id
+
+        session.add(TaskLog(task_id=task_id, level="info", source="scheduler", message="m"))
+        session.commit()
+
+        session.execute(text("DELETE FROM tasks WHERE id = :task_id"), {"task_id": task_id})
+        session.commit()
+
+        remaining_logs = session.scalar(
+            text("SELECT COUNT(*) FROM task_logs WHERE task_id = :task_id"),
+            {"task_id": task_id},
+        )
+        assert remaining_logs == 0
 
 
 def test_tasks_table_enforces_single_doing_task():

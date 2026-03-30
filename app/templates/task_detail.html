@@ -22,6 +22,15 @@
 </section>
 
 <section>
+  <h3>Status Timeline</h3>
+  <ul>
+    <li>created_at: {{ task.created_at }}</li>
+    <li>started_at: {{ task.started_at or "-" }}</li>
+    <li>finished_at: {{ task.finished_at or "-" }}</li>
+  </ul>
+</section>
+
+<section>
   <h3>Prompt</h3>
   <pre>{{ task.prompt }}</pre>
 </section>

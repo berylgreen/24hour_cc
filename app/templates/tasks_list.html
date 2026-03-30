@@ -20,18 +20,24 @@
 <table>
   <thead>
     <tr>
+      <th>ID</th>
       <th>Title</th>
+      <th>Runner</th>
       <th>Status</th>
-      <th>Attempt</th>
+      <th>Progress</th>
+      <th>Created At</th>
       <th>Actions</th>
     </tr>
   </thead>
   <tbody>
     {% for task in tasks %}
     <tr>
+      <td>{{ task.id }}</td>
       <td><a href="/tasks/{{ task.id }}">{{ task.title }}</a></td>
+      <td>{{ task.runner }}</td>
       <td>{{ task.status }}</td>
-      <td>{{ task.attempt }} / {{ task.max_attempts }}</td>
+      <td>{{ task.progress_text }}</td>
+      <td>{{ task.created_at }}</td>
       <td>
         <a href="/tasks/{{ task.id }}">View</a>
         {% if task.status == "blocked" %}
@@ -44,7 +50,7 @@
     {% endfor %}
     {% if not tasks %}
     <tr>
-      <td colspan="4">No tasks</td>
+      <td colspan="7">No tasks</td>
     </tr>
     {% endif %}
   </tbody>

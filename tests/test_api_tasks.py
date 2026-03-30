@@ -53,6 +53,7 @@ def _insert_task(
     status: str = "todo",
     created_at: datetime | None = None,
     started_at: datetime | None = None,
+    finished_at: datetime | None = None,
     heartbeat_at: datetime | None = None,
     attempt: int = 0,
     max_attempts: int = 3,
@@ -69,6 +70,7 @@ def _insert_task(
             error_reason=error_reason,
             created_at=created_at or datetime.now(timezone.utc),
             started_at=started_at,
+            finished_at=finished_at,
             heartbeat_at=heartbeat_at,
         )
         session.add(task)
@@ -233,7 +235,7 @@ def test_retry_task_exhausted_marks_reason(client: TestClient, session_factory: 
         assert refreshed.error_reason == "retry_exhausted"
 
 
-def test_ui_tasks_list_renders_and_supports_status_filter(
+def test_ui_tasks_list_renders_required_spec_columns_and_supports_status_filter(
     client: TestClient, session_factory: sessionmaker[Session]
 ):
     _insert_task(session_factory, title="todo-task", status="todo")
@@ -244,6 +246,8 @@ def test_ui_tasks_list_renders_and_supports_status_filter(
     assert "text/html" in all_page.headers["content-type"]
     assert "todo-task" in all_page.text
     assert "blocked-task" in all_page.text
+    for heading in ["ID", "Title", "Runner", "Status", "Progress", "Created At", "Actions"]:
+        assert f"<th>{heading}</th>" in all_page.text
 
     blocked_page = client.get("/tasks", params={"status": "blocked"})
     assert blocked_page.status_code == 200
@@ -267,13 +271,27 @@ def test_ui_new_task_form_creates_task_and_redirects_to_detail(client: TestClien
     assert "Form Task" in detail.text
 
 
-def test_ui_task_detail_contains_log_polling_endpoint(client: TestClient, session_factory: sessionmaker[Session]):
-    task = _insert_task(session_factory, title="detail-task", status="doing")
+def test_ui_task_detail_contains_timeline_and_log_polling_endpoint(
+    client: TestClient, session_factory: sessionmaker[Session]
+):
+    now = datetime.now(timezone.utc)
+    task = _insert_task(
+        session_factory,
+        title="detail-task",
+        status="doing",
+        created_at=now - timedelta(minutes=2),
+        started_at=now - timedelta(minutes=1),
+        finished_at=now,
+    )
 
     response = client.get(f"/tasks/{task.id}")
 
     assert response.status_code == 200
     assert "detail-task" in response.text
+    assert "Status Timeline" in response.text
+    assert "created_at:" in response.text
+    assert "started_at:" in response.text
+    assert "finished_at:" in response.text
     assert f"/api/tasks/{task.id}/logs" in response.text
     assert "setInterval" in response.text
 

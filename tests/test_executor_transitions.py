@@ -6,7 +6,7 @@ import pytest
 from sqlalchemy import create_engine, select
 from sqlalchemy.orm import Session, sessionmaker
 
-from app.executor import RunnerTaskSpec, build_runner_command, execute_task
+from app.executor import DEFAULT_PATH, RunnerTaskSpec, build_runner_command, execute_task
 from app.models import Base, Task, TaskLog
 
 
@@ -82,6 +82,20 @@ class _ProcessFactory:
         return self.process
 
 
+class _ProgressCapturingProcessFactory(_ProcessFactory):
+    def __init__(self, process: _FakeProcess, *, session_factory, task_id: str) -> None:
+        super().__init__(process)
+        self.session_factory = session_factory
+        self.task_id = task_id
+        self.progress_text_at_launch: str | None = None
+
+    def __call__(self, cmd, **kwargs):
+        with self.session_factory() as session:
+            task = session.get(Task, self.task_id)
+            self.progress_text_at_launch = task.progress_text if task is not None else None
+        return super().__call__(cmd, **kwargs)
+
+
 def _build_session_factory(tmp_path, name: str = "executor.db"):
     db_path = tmp_path / name
     engine = create_engine(
@@ -108,6 +122,20 @@ def _insert_doing_task(session_factory, *, runner: str = "claude") -> str:
         return task.id
 
 
+def _build_spec(task_id: str, *, title: str = "demo", prompt: str = "x", runner: str = "claude", timeout: int = 30) -> RunnerTaskSpec:
+    return RunnerTaskSpec(task_id=task_id, title=title, prompt=prompt, runner=runner, timeout=timeout)
+
+
+def test_runner_task_spec_contract_is_complete():
+    spec = _build_spec("task-1", title="Title", prompt="Prompt", runner="claude", timeout=42)
+
+    assert spec.task_id == "task-1"
+    assert spec.title == "Title"
+    assert spec.prompt == "Prompt"
+    assert spec.runner == "claude"
+    assert spec.timeout == 42
+
+
 def test_build_runner_command_maps_runner_contract():
     assert build_runner_command("claude") == ["claude", "code", "--print", "--output-format", "text"]
     assert build_runner_command("codex") == ["codex", "exec"]
@@ -121,7 +149,7 @@ def test_execute_task_streams_logs_and_marks_done(tmp_path):
     proc = _FakeProcess(stdout_lines=["line-1\n", "line-2\n"], stderr_lines=["err-1\n"], returncode=0)
     popen_factory = _ProcessFactory(proc)
 
-    spec = RunnerTaskSpec(task_id=task_id, title="demo", prompt="hello from prompt", runner="claude", timeout=30)
+    spec = _build_spec(task_id, prompt="hello from prompt", runner="claude", timeout=30)
 
     exit_code = execute_task(
         SessionLocal,
@@ -138,7 +166,7 @@ def test_execute_task_streams_logs_and_marks_done(tmp_path):
     assert proc.stdin.closed is True
     assert popen_factory.calls[0]["cmd"] == ["claude", "code", "--print", "--output-format", "text"]
     assert popen_factory.calls[0]["cwd"] == "/tmp"
-    assert isinstance(popen_factory.calls[0]["env"]["PATH"], str)
+    assert popen_factory.calls[0]["env"]["PATH"] == DEFAULT_PATH
 
     with SessionLocal() as session:
         task = session.get(Task, task_id)
@@ -155,12 +183,38 @@ def test_execute_task_streams_logs_and_marks_done(tmp_path):
     engine.dispose()
 
 
+def test_execute_task_sets_progress_text_before_launch(tmp_path):
+    engine, SessionLocal = _build_session_factory(tmp_path, "executor_progress_before_launch.db")
+    task_id = _insert_doing_task(SessionLocal, runner="claude")
+    proc = _FakeProcess(stdout_lines=[], stderr_lines=[], returncode=0)
+    popen_factory = _ProgressCapturingProcessFactory(proc, session_factory=SessionLocal, task_id=task_id)
+
+    exit_code = execute_task(
+        SessionLocal,
+        _build_spec(task_id, runner="claude", timeout=30),
+        runner_cwd="/tmp",
+        popen_factory=popen_factory,
+        monotonic_fn=_AdvancingClock(step=1.0).monotonic,
+        sleep_fn=lambda _s: None,
+    )
+
+    assert exit_code == 0
+    assert popen_factory.progress_text_at_launch == "Preparing runner"
+
+    with SessionLocal() as session:
+        task = session.get(Task, task_id)
+        assert task is not None
+        assert task.progress_text == "Preparing runner"
+
+    engine.dispose()
+
+
 def test_execute_task_non_zero_exit_marks_blocked(tmp_path):
     engine, SessionLocal = _build_session_factory(tmp_path, "executor_non_zero.db")
     task_id = _insert_doing_task(SessionLocal, runner="codex")
     proc = _FakeProcess(stdout_lines=[], stderr_lines=["boom\n"], returncode=7)
 
-    spec = RunnerTaskSpec(task_id=task_id, title="demo", prompt="x", runner="codex", timeout=30)
+    spec = _build_spec(task_id, runner="codex", timeout=30)
 
     exit_code = execute_task(
         SessionLocal,
@@ -187,7 +241,7 @@ def test_execute_task_timeout_uses_sigterm_then_sigkill(tmp_path):
     task_id = _insert_doing_task(SessionLocal, runner="claude")
     proc = _FakeProcess(stdout_lines=[], stderr_lines=[], returncode=None, ignore_terminate=True)
 
-    spec = RunnerTaskSpec(task_id=task_id, title="demo", prompt="x", runner="claude", timeout=2)
+    spec = _build_spec(task_id, runner="claude", timeout=2)
 
     exit_code = execute_task(
         SessionLocal,

@@ -41,7 +41,7 @@ def build_runner_command(runner: str) -> list[str]:
 
 
 def _build_controlled_env() -> dict[str, str]:
-    env: dict[str, str] = {"PATH": os.environ.get("PATH", DEFAULT_PATH)}
+    env: dict[str, str] = {"PATH": DEFAULT_PATH}
     for key in ENV_ALLOWLIST:
         value = os.environ.get(key)
         if value:
@@ -61,6 +61,15 @@ def _update_heartbeat(session_factory: sessionmaker[Session], task_id: str) -> N
         if task is None:
             return
         task.heartbeat_at = datetime.now(timezone.utc)
+        session.commit()
+
+
+def _update_progress_text(session_factory: sessionmaker[Session], task_id: str, progress_text: str) -> None:
+    with session_factory() as session:
+        task = session.get(Task, task_id)
+        if task is None:
+            return
+        task.progress_text = progress_text
         session.commit()
 
 
@@ -117,6 +126,7 @@ def execute_task(
     timed_out = False
 
     try:
+        _update_progress_text(session_factory, spec.task_id, "Preparing runner")
         cmd = build_runner_command(spec.runner)
         process = popen_factory(
             cmd,

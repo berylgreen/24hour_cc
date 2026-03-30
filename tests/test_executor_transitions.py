@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import json
 import threading
 import time
 from datetime import datetime, timezone
@@ -9,7 +8,7 @@ import pytest
 from sqlalchemy import create_engine, select
 from sqlalchemy.orm import Session, sessionmaker
 
-from app.executor import DEFAULT_PATH, RunnerTaskSpec, build_runner_command, execute_task
+from app.executor import DEFAULT_PATH, DEFAULT_RUNNER_CWD, RunnerTaskSpec, build_runner_command, execute_task
 from app.models import Base, Task, TaskLog
 
 
@@ -211,7 +210,6 @@ def test_execute_task_streams_logs_and_marks_done(tmp_path):
     exit_code = execute_task(
         SessionLocal,
         spec,
-        runner_cwd="/tmp",
         popen_factory=popen_factory,
         heartbeat_interval_sec=1,
         monotonic_fn=_AdvancingClock(step=1.1).monotonic,
@@ -219,19 +217,15 @@ def test_execute_task_streams_logs_and_marks_done(tmp_path):
     )
 
     assert exit_code == 0
-    assert len(proc.stdin.buffer) == 1
-    payload = json.loads(proc.stdin.buffer[0])
-    assert payload == {
-        "task_id": task_id,
-        "title": "T",
-        "prompt": "hello from prompt",
-        "runner": "claude",
-        "timeout": 30,
-    }
+    assert proc.stdin.buffer == ["hello from prompt"]
     assert proc.stdin.closed is True
     assert popen_factory.calls[0]["cmd"] == ["claude", "code", "--print", "--output-format", "text"]
-    assert popen_factory.calls[0]["cwd"] == "/tmp"
+    assert popen_factory.calls[0]["cwd"] == DEFAULT_RUNNER_CWD
     assert popen_factory.calls[0]["env"]["PATH"] == DEFAULT_PATH
+    assert popen_factory.calls[0]["env"]["ORCH_TASK_ID"] == task_id
+    assert popen_factory.calls[0]["env"]["ORCH_TASK_TITLE"] == "T"
+    assert popen_factory.calls[0]["env"]["ORCH_RUNNER"] == "claude"
+    assert popen_factory.calls[0]["env"]["ORCH_TIMEOUT_SEC"] == "30"
 
     with SessionLocal() as session:
         task = session.get(Task, task_id)
@@ -259,7 +253,7 @@ def test_execute_task_streams_logs_continuously_before_exit(tmp_path):
     run_thread = threading.Thread(
         target=execute_task,
         args=(SessionLocal, spec),
-        kwargs={"runner_cwd": "/tmp", "popen_factory": popen_factory},
+        kwargs={"popen_factory": popen_factory},
     )
     run_thread.start()
 
@@ -299,7 +293,6 @@ def test_execute_task_sets_progress_text_before_launch(tmp_path):
     exit_code = execute_task(
         SessionLocal,
         _build_spec(task_id, runner="claude", timeout=30),
-        runner_cwd="/tmp",
         popen_factory=popen_factory,
         monotonic_fn=_AdvancingClock(step=1.0).monotonic,
         sleep_fn=lambda _s: None,
@@ -326,7 +319,6 @@ def test_execute_task_non_zero_exit_marks_blocked(tmp_path):
     exit_code = execute_task(
         SessionLocal,
         spec,
-        runner_cwd="/tmp",
         popen_factory=_ProcessFactory(proc),
         monotonic_fn=_AdvancingClock(step=1.0).monotonic,
         sleep_fn=lambda _s: None,
@@ -353,7 +345,6 @@ def test_execute_task_timeout_uses_sigterm_then_sigkill(tmp_path):
     exit_code = execute_task(
         SessionLocal,
         spec,
-        runner_cwd="/tmp",
         popen_factory=_ProcessFactory(proc),
         monotonic_fn=_AdvancingClock(step=1.0).monotonic,
         sleep_fn=lambda _s: None,

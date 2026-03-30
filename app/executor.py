@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import json
 import os
 import subprocess
 import threading
@@ -14,6 +13,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from app.models import Task, TaskLog
 
 DEFAULT_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+DEFAULT_RUNNER_CWD = "/tmp"
 ENV_ALLOWLIST = {
     "HOME",
     "LANG",
@@ -42,13 +42,26 @@ def build_runner_command(runner: str) -> list[str]:
     raise ValueError(f"Unsupported runner: {runner}")
 
 
-def _build_controlled_env() -> dict[str, str]:
-    env: dict[str, str] = {"PATH": DEFAULT_PATH}
+def _build_controlled_env(spec: RunnerTaskSpec) -> dict[str, str]:
+    env: dict[str, str] = {
+        "PATH": DEFAULT_PATH,
+        "ORCH_TASK_ID": spec.task_id,
+        "ORCH_TASK_TITLE": spec.title,
+        "ORCH_RUNNER": spec.runner,
+        "ORCH_TIMEOUT_SEC": str(spec.timeout),
+    }
     for key in ENV_ALLOWLIST:
         value = os.environ.get(key)
         if value:
             env[key] = value
     return env
+
+
+def _resolve_runner_cwd() -> str:
+    configured_cwd = os.environ.get("ORCH_RUNNER_CWD")
+    if configured_cwd:
+        return configured_cwd
+    return DEFAULT_RUNNER_CWD
 
 
 def _append_log(session_factory: sessionmaker[Session], *, task_id: str, level: str, source: str, message: str) -> None:
@@ -97,17 +110,6 @@ def _finalize_status(
         session.commit()
 
 
-def _build_runner_input_payload(spec: RunnerTaskSpec) -> str:
-    payload = {
-        "task_id": spec.task_id,
-        "title": spec.title,
-        "prompt": spec.prompt,
-        "runner": spec.runner,
-        "timeout": spec.timeout,
-    }
-    return json.dumps(payload, ensure_ascii=False) + "\n"
-
-
 def _drain_stream(
     session_factory: sessionmaker[Session],
     *,
@@ -128,7 +130,6 @@ def execute_task(
     session_factory: sessionmaker[Session],
     spec: RunnerTaskSpec,
     *,
-    runner_cwd: str,
     popen_factory: Callable[..., subprocess.Popen[str]] = subprocess.Popen,
     heartbeat_interval_sec: float = 5.0,
     terminate_grace_sec: float = 5.0,
@@ -143,8 +144,8 @@ def execute_task(
         cmd = build_runner_command(spec.runner)
         process = popen_factory(
             cmd,
-            cwd=runner_cwd,
-            env=_build_controlled_env(),
+            cwd=_resolve_runner_cwd(),
+            env=_build_controlled_env(spec),
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -153,7 +154,7 @@ def execute_task(
         )
 
         if process.stdin is not None:
-            process.stdin.write(_build_runner_input_payload(spec))
+            process.stdin.write(spec.prompt)
             process.stdin.flush()
             process.stdin.close()
 

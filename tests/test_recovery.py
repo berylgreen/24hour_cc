@@ -172,6 +172,44 @@ def test_scheduler_single_doing_gate_skips_claim_and_execute(tmp_path):
     engine.dispose()
 
 
+def test_scheduler_logs_stale_recovery_summary_with_changed_count(monkeypatch, tmp_path):
+    engine, SessionLocal = _build_session_factory(tmp_path, "recovery_logging.db")
+    now = datetime.now(timezone.utc)
+
+    _insert_task(
+        SessionLocal,
+        status="doing",
+        attempt=1,
+        started_at=now - timedelta(seconds=120),
+        heartbeat_at=None,
+    )
+
+    log_messages = []
+
+    class _LoggerSpy:
+        def info(self, msg, *args):
+            log_messages.append(msg % args if args else msg)
+
+    monkeypatch.setattr(scheduler_module, "logger", _LoggerSpy())
+
+    scheduler = Scheduler(
+        session_factory=SessionLocal,
+        execute_fn=_ExecuteSpy(),
+        stale_doing_sec=30,
+        startup_grace_sec=0,
+        now_fn=lambda: now,
+    )
+
+    scheduler.tick()
+
+    assert any(
+        "stale recovery moved tasks from doing to blocked (count=1)" in msg
+        for msg in log_messages
+    )
+
+    engine.dispose()
+
+
 def test_cleanup_task_logs_enforces_retention_days_and_max_rows(tmp_path):
     engine, SessionLocal = _build_session_factory(tmp_path, "recovery_log_cleanup.db")
     now = datetime.now(timezone.utc)

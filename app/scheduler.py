@@ -128,10 +128,15 @@ class Scheduler:
 
         if self._is_grace_elapsed():
             with self.session_factory() as session:
-                mark_stale_doing_as_blocked(
+                recovered_count = mark_stale_doing_as_blocked(
                     session,
                     stale_doing_sec=self.stale_doing_sec,
                     now=now,
+                )
+            if recovered_count > 0:
+                logger.info(
+                    "stale recovery moved tasks from doing to blocked (count=%s)",
+                    recovered_count,
                 )
 
         if now_mono >= self.next_cleanup_at_mono:

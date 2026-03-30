@@ -78,6 +78,41 @@ def test_claim_next_todo_returns_none_when_no_todo(tmp_path):
     engine.dispose()
 
 
+def test_claim_next_todo_uses_5000ms_busy_timeout_by_default():
+    class DummyConnection:
+        def __init__(self) -> None:
+            self.commands: list[str] = []
+
+        def exec_driver_sql(self, sql: str) -> None:
+            self.commands.append(sql)
+
+    class DummySession:
+        def __init__(self) -> None:
+            self.conn = DummyConnection()
+            self.committed = False
+
+        def connection(self) -> DummyConnection:
+            return self.conn
+
+        def scalar(self, _query) -> None:
+            return None
+
+        def commit(self) -> None:
+            self.committed = True
+
+        def rollback(self) -> None:  # pragma: no cover
+            pass
+
+    session = DummySession()
+
+    claimed_id = claim_next_todo_task(session)
+
+    assert claimed_id is None
+    assert session.committed is True
+    assert session.conn.commands[0] == "PRAGMA busy_timeout = 5000"
+    assert session.conn.commands[1] == "BEGIN IMMEDIATE"
+
+
 def test_claim_next_todo_retries_after_locked_and_then_succeeds(tmp_path):
     engine, SessionLocal = _build_session_factory(tmp_path, "claim_retry_success.db")
 

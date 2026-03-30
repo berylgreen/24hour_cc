@@ -15,7 +15,7 @@ def _is_database_locked_error(exc: OperationalError) -> bool:
 def claim_next_todo_task(
     session: Session,
     *,
-    busy_timeout_ms: int = 100,
+    busy_timeout_ms: int = 5000,
     max_lock_retries: int = 3,
     lock_retry_backoff_seconds: float = 0.02,
 ) -> str | None:

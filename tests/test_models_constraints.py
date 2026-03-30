@@ -1,8 +1,10 @@
+from datetime import timezone
+
 from sqlalchemy import create_engine, inspect, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from app.models import Base, Task, TaskStatus
+from app.models import Base, Task, TaskLog, TaskStatus
 
 
 def test_status_enum_contains_required_states():
@@ -67,3 +69,34 @@ def test_tasks_table_enforces_single_doing_task():
             assert False, "expected unique partial index to reject second doing task"
         except IntegrityError:
             session.rollback()
+
+
+def test_tasklog_id_is_integer_primary_key_in_sqlite_for_autoincrement_semantics():
+    engine = create_engine("sqlite+pysqlite:///:memory:", future=True)
+    Base.metadata.create_all(engine)
+
+    with engine.connect() as conn:
+        table_info = conn.execute(text("PRAGMA table_info('task_logs')")).mappings().all()
+
+    id_col = next(col for col in table_info if col["name"] == "id")
+    assert id_col["pk"] == 1
+    assert id_col["type"].upper() == "INTEGER"
+
+
+def test_datetime_defaults_are_timezone_aware_utc():
+    engine = create_engine("sqlite+pysqlite:///:memory:", future=True)
+    Base.metadata.create_all(engine)
+
+    with Session(engine) as session:
+        task = Task(title="t", prompt="p", runner="claude")
+        session.add(task)
+        session.flush()
+
+        log = TaskLog(task_id=task.id, level="info", source="scheduler", message="m")
+        session.add(log)
+        session.flush()
+
+        assert task.created_at.tzinfo is not None
+        assert task.created_at.utcoffset() == timezone.utc.utcoffset(task.created_at)
+        assert log.ts.tzinfo is not None
+        assert log.ts.utcoffset() == timezone.utc.utcoffset(log.ts)

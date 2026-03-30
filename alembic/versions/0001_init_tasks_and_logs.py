@@ -51,7 +51,7 @@ def upgrade() -> None:
 
     op.create_table(
         "task_logs",
-        sa.Column("id", sa.BigInteger(), autoincrement=True, nullable=False),
+        sa.Column("id", sa.BigInteger().with_variant(sa.Integer, "sqlite"), autoincrement=True, nullable=False),
         sa.Column("task_id", sa.String(length=36), nullable=False),
         sa.Column("ts", sa.DateTime(timezone=True), nullable=False),
         sa.Column("level", sa.String(length=20), nullable=False),
@@ -61,6 +61,7 @@ def upgrade() -> None:
         sa.CheckConstraint("source IN ('scheduler', 'executor', 'runner')", name="ck_task_logs_source"),
         sa.ForeignKeyConstraint(["task_id"], ["tasks.id"], ondelete="CASCADE"),
         sa.PrimaryKeyConstraint("id"),
+        sqlite_autoincrement=True,
     )
     op.create_index("idx_task_logs_task_id_id", "task_logs", ["task_id", "id"], unique=False)
 

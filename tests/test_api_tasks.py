@@ -227,3 +227,64 @@ def test_retry_task_exhausted_marks_reason(client: TestClient, session_factory: 
         refreshed = session.get(Task, task.id)
         assert refreshed is not None
         assert refreshed.error_reason == "retry_exhausted"
+
+
+def test_ui_tasks_list_renders_and_supports_status_filter(
+    client: TestClient, session_factory: sessionmaker[Session]
+):
+    _insert_task(session_factory, title="todo-task", status="todo")
+    _insert_task(session_factory, title="blocked-task", status="blocked")
+
+    all_page = client.get("/tasks")
+    assert all_page.status_code == 200
+    assert "text/html" in all_page.headers["content-type"]
+    assert "todo-task" in all_page.text
+    assert "blocked-task" in all_page.text
+
+    blocked_page = client.get("/tasks", params={"status": "blocked"})
+    assert blocked_page.status_code == 200
+    assert "blocked-task" in blocked_page.text
+    assert "todo-task" not in blocked_page.text
+
+
+def test_ui_new_task_form_creates_task_and_redirects_to_detail(client: TestClient):
+    response = client.post(
+        "/tasks/new",
+        data={"title": "Form Task", "prompt": "Do work", "runner": "claude", "max_attempts": "3"},
+        follow_redirects=False,
+    )
+
+    assert response.status_code == 303
+    location = response.headers["location"]
+    assert location.startswith("/tasks/")
+
+    detail = client.get(location)
+    assert detail.status_code == 200
+    assert "Form Task" in detail.text
+
+
+def test_ui_task_detail_contains_log_polling_endpoint(client: TestClient, session_factory: sessionmaker[Session]):
+    task = _insert_task(session_factory, title="detail-task", status="doing")
+
+    response = client.get(f"/tasks/{task.id}")
+
+    assert response.status_code == 200
+    assert "detail-task" in response.text
+    assert f"/api/tasks/{task.id}/logs" in response.text
+    assert "setInterval" in response.text
+
+
+def test_ui_retry_action_requeues_blocked_task(client: TestClient, session_factory: sessionmaker[Session]):
+    task = _insert_task(session_factory, title="retry-ui", status="blocked", attempt=1, max_attempts=3)
+
+    response = client.post(f"/tasks/{task.id}/retry", follow_redirects=False)
+
+    assert response.status_code == 303
+    assert response.headers["location"] == f"/tasks/{task.id}"
+
+    detail = client.get(f"/tasks/{task.id}")
+    assert "todo" in detail.text
+
+    api = client.get(f"/api/tasks/{task.id}")
+    assert api.status_code == 200
+    assert api.json()["status"] == "todo"

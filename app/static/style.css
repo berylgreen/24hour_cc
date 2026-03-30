@@ -1,0 +1,73 @@
+body {
+  font-family: Arial, sans-serif;
+  margin: 0;
+  padding: 0;
+  background: #f7f7f7;
+  color: #222;
+}
+
+header {
+  background: #fff;
+  border-bottom: 1px solid #ddd;
+  padding: 12px 16px;
+}
+
+header h1 {
+  margin: 0 0 8px;
+  font-size: 20px;
+}
+
+header a {
+  text-decoration: none;
+  color: #1f4d8f;
+}
+
+nav a {
+  margin-right: 12px;
+}
+
+main {
+  padding: 16px;
+}
+
+table {
+  width: 100%;
+  border-collapse: collapse;
+  background: #fff;
+}
+
+th, td {
+  border: 1px solid #ddd;
+  padding: 8px;
+  text-align: left;
+}
+
+.inline-form {
+  display: inline-block;
+  margin: 0;
+}
+
+.stack-form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-width: 640px;
+}
+
+input, textarea, select, button {
+  font: inherit;
+  padding: 6px;
+}
+
+pre {
+  background: #fff;
+  border: 1px solid #ddd;
+  padding: 12px;
+  white-space: pre-wrap;
+}
+
+#logs {
+  background: #fff;
+  border: 1px solid #ddd;
+  padding: 12px 20px;
+}

@@ -1,0 +1,57 @@
+{% extends "base.html" %}
+
+{% block title %}Task Detail - AI 24x7 Orchestrator{% endblock %}
+
+{% block content %}
+<section>
+  <h2>{{ task.title }}</h2>
+  <p><strong>ID:</strong> {{ task.id }}</p>
+  <p><strong>Status:</strong> <span id="status-value">{{ task.status }}</span></p>
+  <p><strong>Runner:</strong> {{ task.runner }}</p>
+  <p><strong>Attempt:</strong> {{ task.attempt }} / {{ task.max_attempts }}</p>
+  <p><strong>Progress:</strong> {{ task.progress_text }}</p>
+  {% if task.error_reason %}
+  <p><strong>Error:</strong> {{ task.error_reason }}</p>
+  {% endif %}
+
+  {% if task.status == "blocked" %}
+  <form method="post" action="/tasks/{{ task.id }}/retry" class="inline-form">
+    <button type="submit">Retry</button>
+  </form>
+  {% endif %}
+</section>
+
+<section>
+  <h3>Prompt</h3>
+  <pre>{{ task.prompt }}</pre>
+</section>
+
+<section>
+  <h3>Logs</h3>
+  <ul id="logs"></ul>
+</section>
+
+<script>
+  const logsElement = document.getElementById('logs');
+  const logsEndpoint = '/api/tasks/{{ task.id }}/logs';
+  let sinceId = 0;
+
+  async function pollLogs() {
+    const response = await fetch(`${logsEndpoint}?since_id=${sinceId}`);
+    if (!response.ok) {
+      return;
+    }
+
+    const data = await response.json();
+    for (const log of data.items) {
+      const item = document.createElement('li');
+      item.textContent = `[${log.id}] ${log.level} ${log.source}: ${log.message}`;
+      logsElement.appendChild(item);
+      sinceId = log.id;
+    }
+  }
+
+  pollLogs();
+  setInterval(pollLogs, 2000);
+</script>
+{% endblock %}

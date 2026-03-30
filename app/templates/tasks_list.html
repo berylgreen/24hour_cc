@@ -1,0 +1,52 @@
+{% extends "base.html" %}
+
+{% block title %}Tasks - AI 24x7 Orchestrator{% endblock %}
+
+{% block content %}
+<section>
+  <h2>Tasks</h2>
+  <form method="get" action="/tasks" class="inline-form">
+    <label for="status">Status</label>
+    <select id="status" name="status">
+      <option value="" {% if not status_filter %}selected{% endif %}>all</option>
+      {% for value in status_options %}
+      <option value="{{ value }}" {% if status_filter == value %}selected{% endif %}>{{ value }}</option>
+      {% endfor %}
+    </select>
+    <button type="submit">Filter</button>
+  </form>
+</section>
+
+<table>
+  <thead>
+    <tr>
+      <th>Title</th>
+      <th>Status</th>
+      <th>Attempt</th>
+      <th>Actions</th>
+    </tr>
+  </thead>
+  <tbody>
+    {% for task in tasks %}
+    <tr>
+      <td><a href="/tasks/{{ task.id }}">{{ task.title }}</a></td>
+      <td>{{ task.status }}</td>
+      <td>{{ task.attempt }} / {{ task.max_attempts }}</td>
+      <td>
+        <a href="/tasks/{{ task.id }}">View</a>
+        {% if task.status == "blocked" %}
+        <form method="post" action="/tasks/{{ task.id }}/retry" class="inline-form">
+          <button type="submit">Retry</button>
+        </form>
+        {% endif %}
+      </td>
+    </tr>
+    {% endfor %}
+    {% if not tasks %}
+    <tr>
+      <td colspan="4">No tasks</td>
+    </tr>
+    {% endif %}
+  </tbody>
+</table>
+{% endblock %}

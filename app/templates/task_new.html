@@ -1,0 +1,26 @@
+{% extends "base.html" %}
+
+{% block title %}New Task - AI 24x7 Orchestrator{% endblock %}
+
+{% block content %}
+<h2>New Task</h2>
+
+<form method="post" action="/tasks/new" class="stack-form">
+  <label for="title">Title</label>
+  <input id="title" name="title" type="text" maxlength="200" required>
+
+  <label for="prompt">Prompt</label>
+  <textarea id="prompt" name="prompt" maxlength="20000" rows="8" required></textarea>
+
+  <label for="runner">Runner</label>
+  <select id="runner" name="runner">
+    <option value="claude" selected>claude</option>
+    <option value="codex">codex</option>
+  </select>
+
+  <label for="max_attempts">Max Attempts</label>
+  <input id="max_attempts" name="max_attempts" type="number" min="1" max="10" value="3" required>
+
+  <button type="submit">Create Task</button>
+</form>
+{% endblock %}

@@ -52,6 +52,8 @@ def _insert_task(
     prompt: str = "prompt",
     status: str = "todo",
     created_at: datetime | None = None,
+    started_at: datetime | None = None,
+    heartbeat_at: datetime | None = None,
     attempt: int = 0,
     max_attempts: int = 3,
     error_reason: str | None = None,
@@ -66,6 +68,8 @@ def _insert_task(
             max_attempts=max_attempts,
             error_reason=error_reason,
             created_at=created_at or datetime.now(timezone.utc),
+            started_at=started_at,
+            heartbeat_at=heartbeat_at,
         )
         session.add(task)
         session.commit()
@@ -288,3 +292,29 @@ def test_ui_retry_action_requeues_blocked_task(client: TestClient, session_facto
     api = client.get(f"/api/tasks/{task.id}")
     assert api.status_code == 200
     assert api.json()["status"] == "todo"
+
+
+def test_healthz_returns_required_runtime_metrics(client: TestClient, session_factory: sessionmaker[Session]):
+    now = datetime.now(timezone.utc)
+    _insert_task(
+        session_factory,
+        title="stale",
+        status="doing",
+        attempt=1,
+        created_at=now - timedelta(seconds=120),
+        started_at=now - timedelta(seconds=120),
+    )
+
+    response = client.get("/healthz")
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["ok"] is True
+    assert body["db_ok"] is True
+    assert isinstance(body["doing_count"], int)
+    assert isinstance(body["stale_doing_count"], int)
+    assert body["doing_count"] >= 1
+    assert body["stale_doing_count"] >= 1
+    assert isinstance(body["config"], dict)
+    assert body["config"]["stale_doing_sec"] == 60
+    assert body["config"]["task_timeout_sec"] == 7200

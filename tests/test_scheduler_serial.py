@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from app.models import Base, Task
 from app.repository import claim_next_todo_task
+from app.scheduler import Scheduler
 
 
 def _build_session_factory(tmp_path, name: str = "scheduler.db"):
@@ -182,3 +183,37 @@ def test_claim_next_todo_raises_when_database_stays_locked(tmp_path):
         locker_conn.rollback()
         locker_conn.close()
         engine.dispose()
+
+
+def test_scheduler_tick_does_not_start_second_doing(tmp_path):
+    engine, SessionLocal = _build_session_factory(tmp_path, "scheduler_single_doing_gate.db")
+
+    with SessionLocal() as session:
+        first = Task(title="first", prompt="p1", runner="claude", status="todo", attempt=0)
+        second = Task(title="second", prompt="p2", runner="codex", status="todo", attempt=0)
+        session.add_all([first, second])
+        session.commit()
+
+    execute_calls = {"count": 0}
+
+    def _no_execute(_session_factory, _spec):
+        execute_calls["count"] += 1
+        return 0
+
+    scheduler = Scheduler(session_factory=SessionLocal, execute_fn=_no_execute)
+
+    first_claimed = scheduler.tick()
+    second_claimed = scheduler.tick()
+
+    assert first_claimed is not None
+    assert second_claimed is None
+    assert execute_calls["count"] == 1
+
+    with SessionLocal() as session:
+        doing_tasks = session.scalars(select(Task).where(Task.status == "doing")).all()
+        todo_tasks = session.scalars(select(Task).where(Task.status == "todo")).all()
+        assert len(doing_tasks) == 1
+        assert doing_tasks[0].attempt == 1
+        assert len(todo_tasks) == 1
+
+    engine.dispose()

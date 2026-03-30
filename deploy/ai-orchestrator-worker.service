@@ -1,0 +1,19 @@
+[Unit]
+Description=AI Orchestrator Worker
+After=network.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/ai-orchestrator
+EnvironmentFile=-/etc/default/ai-orchestrator
+ExecStartPre=/opt/ai-orchestrator/.venv/bin/alembic upgrade head
+ExecStart=/opt/ai-orchestrator/.venv/bin/python scripts/run_worker.py
+StandardOutput=append:/var/log/ai-orchestrator/worker.log
+StandardError=append:/var/log/ai-orchestrator/worker.log
+Restart=always
+RestartSec=3
+User=www-data
+Group=www-data
+
+[Install]
+WantedBy=multi-user.target

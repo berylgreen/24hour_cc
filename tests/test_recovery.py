@@ -1,0 +1,263 @@
+from __future__ import annotations
+
+from datetime import datetime, timedelta, timezone
+
+from sqlalchemy import create_engine, select
+from sqlalchemy.orm import sessionmaker
+
+from app.models import Base, Task, TaskLog
+from app.scheduler import Scheduler, cleanup_task_logs, mark_stale_doing_as_blocked
+
+
+class _FakeClock:
+    def __init__(self, start: float = 0.0) -> None:
+        self.value = start
+
+    def monotonic(self) -> float:
+        return self.value
+
+    def advance(self, delta: float) -> None:
+        self.value += delta
+
+
+class _ExecuteSpy:
+    def __init__(self) -> None:
+        self.calls = 0
+
+    def __call__(self, *_args, **_kwargs) -> int:
+        self.calls += 1
+        return 0
+
+
+def _build_session_factory(tmp_path, name: str = "recovery.db"):
+    db_path = tmp_path / name
+    engine = create_engine(
+        f"sqlite+pysqlite:///{db_path}",
+        future=True,
+        connect_args={"check_same_thread": False},
+    )
+    Base.metadata.create_all(engine)
+    return engine, sessionmaker(bind=engine, autocommit=False, autoflush=False, future=True)
+
+
+def _insert_task(SessionLocal, **kwargs) -> str:
+    with SessionLocal() as session:
+        task = Task(
+            title=kwargs.get("title", "t"),
+            prompt=kwargs.get("prompt", "p"),
+            runner=kwargs.get("runner", "claude"),
+            status=kwargs.get("status", "todo"),
+            attempt=kwargs.get("attempt", 0),
+            created_at=kwargs.get("created_at", datetime.now(timezone.utc)),
+            started_at=kwargs.get("started_at"),
+            heartbeat_at=kwargs.get("heartbeat_at"),
+        )
+        session.add(task)
+        session.commit()
+        return task.id
+
+
+def test_mark_stale_doing_as_blocked_uses_coalesce_heartbeat_and_started_at(tmp_path):
+    engine, SessionLocal = _build_session_factory(tmp_path, "recovery_stale.db")
+    now = datetime.now(timezone.utc)
+
+    stale_id = _insert_task(
+        SessionLocal,
+        status="doing",
+        attempt=1,
+        started_at=now - timedelta(seconds=80),
+        heartbeat_at=None,
+    )
+
+    with SessionLocal() as session:
+        changed = mark_stale_doing_as_blocked(session, stale_doing_sec=30, now=now)
+    assert changed == 1
+
+    with SessionLocal() as session:
+        stale_task = session.get(Task, stale_id)
+        assert stale_task is not None
+        assert stale_task.status == "blocked"
+        assert stale_task.error_reason == "worker_interrupted"
+
+    fresh_by_heartbeat_id = _insert_task(
+        SessionLocal,
+        status="doing",
+        attempt=1,
+        started_at=now - timedelta(seconds=120),
+        heartbeat_at=now - timedelta(seconds=5),
+    )
+
+    with SessionLocal() as session:
+        changed = mark_stale_doing_as_blocked(session, stale_doing_sec=30, now=now)
+    assert changed == 0
+
+    with SessionLocal() as session:
+        fresh_task = session.get(Task, fresh_by_heartbeat_id)
+        assert fresh_task is not None
+        assert fresh_task.status == "doing"
+
+    engine.dispose()
+
+
+def test_scheduler_applies_startup_grace_before_stale_sweep(tmp_path):
+    engine, SessionLocal = _build_session_factory(tmp_path, "recovery_grace.db")
+    now = datetime.now(timezone.utc)
+    stale_id = _insert_task(
+        SessionLocal,
+        status="doing",
+        attempt=1,
+        started_at=now - timedelta(seconds=120),
+        heartbeat_at=None,
+    )
+
+    clock = _FakeClock(start=0.0)
+    execute_spy = _ExecuteSpy()
+    scheduler = Scheduler(
+        session_factory=SessionLocal,
+        execute_fn=execute_spy,
+        stale_doing_sec=30,
+        startup_grace_sec=15,
+        monotonic_fn=clock.monotonic,
+        now_fn=lambda: now,
+    )
+
+    scheduler.tick()
+
+    with SessionLocal() as session:
+        task = session.get(Task, stale_id)
+        assert task is not None
+        assert task.status == "doing"
+
+    clock.advance(16.0)
+    scheduler.tick()
+
+    with SessionLocal() as session:
+        task = session.get(Task, stale_id)
+        assert task is not None
+        assert task.status == "blocked"
+        assert task.error_reason == "worker_interrupted"
+
+    assert execute_spy.calls == 0
+    engine.dispose()
+
+
+def test_scheduler_single_doing_gate_skips_claim_and_execute(tmp_path):
+    engine, SessionLocal = _build_session_factory(tmp_path, "recovery_single_doing_gate.db")
+    now = datetime.now(timezone.utc)
+
+    _insert_task(
+        SessionLocal,
+        title="already-doing",
+        status="doing",
+        attempt=1,
+        started_at=now - timedelta(seconds=5),
+        heartbeat_at=now - timedelta(seconds=1),
+    )
+    todo_id = _insert_task(SessionLocal, title="todo", status="todo", attempt=0)
+
+    execute_spy = _ExecuteSpy()
+    scheduler = Scheduler(session_factory=SessionLocal, execute_fn=execute_spy)
+
+    scheduler.tick()
+
+    with SessionLocal() as session:
+        todo_task = session.get(Task, todo_id)
+        assert todo_task is not None
+        assert todo_task.status == "todo"
+        assert todo_task.attempt == 0
+
+    assert execute_spy.calls == 0
+    engine.dispose()
+
+
+def test_cleanup_task_logs_enforces_retention_days_and_max_rows(tmp_path):
+    engine, SessionLocal = _build_session_factory(tmp_path, "recovery_log_cleanup.db")
+    now = datetime.now(timezone.utc)
+    task_id = _insert_task(SessionLocal, title="log-owner", status="done", attempt=1)
+
+    with SessionLocal() as session:
+        logs = []
+        logs.append(
+            TaskLog(
+                task_id=task_id,
+                level="info",
+                source="scheduler",
+                message="old-log",
+                ts=now - timedelta(days=20),
+            )
+        )
+        for i in range(10010):
+            logs.append(
+                TaskLog(
+                    task_id=task_id,
+                    level="info",
+                    source="scheduler",
+                    message=f"new-log-{i}",
+                    ts=now - timedelta(days=1),
+                )
+            )
+        session.add_all(logs)
+        session.commit()
+
+    with SessionLocal() as session:
+        deleted_rows = cleanup_task_logs(
+            session,
+            now=now,
+            retention_days=14,
+            max_rows_per_task=10000,
+        )
+
+    assert deleted_rows >= 11
+
+    with SessionLocal() as session:
+        remaining_logs = session.scalars(
+            select(TaskLog).where(TaskLog.task_id == task_id).order_by(TaskLog.id.asc())
+        ).all()
+        assert len(remaining_logs) == 10000
+        cutoff = (now - timedelta(days=14)).replace(tzinfo=None)
+        assert all(log.ts >= cutoff for log in remaining_logs)
+
+    engine.dispose()
+
+
+def test_scheduler_runs_log_cleanup_hourly(tmp_path):
+    engine, SessionLocal = _build_session_factory(tmp_path, "recovery_hourly_cleanup.db")
+    now = datetime.now(timezone.utc)
+    task_id = _insert_task(SessionLocal, title="cleanup-owner", status="done", attempt=1)
+
+    with SessionLocal() as session:
+        session.add(
+            TaskLog(
+                task_id=task_id,
+                level="info",
+                source="scheduler",
+                message="old-log",
+                ts=now - timedelta(days=30),
+            )
+        )
+        session.commit()
+
+    clock = _FakeClock(start=0.0)
+    scheduler = Scheduler(
+        session_factory=SessionLocal,
+        execute_fn=_ExecuteSpy(),
+        monotonic_fn=clock.monotonic,
+        now_fn=lambda: now,
+        startup_grace_sec=0,
+        cleanup_interval_sec=3600,
+    )
+
+    scheduler.tick()
+
+    with SessionLocal() as session:
+        remaining = session.scalar(select(TaskLog).where(TaskLog.task_id == task_id))
+        assert remaining is not None
+
+    clock.advance(3601)
+    scheduler.tick()
+
+    with SessionLocal() as session:
+        remaining = session.scalar(select(TaskLog).where(TaskLog.task_id == task_id))
+        assert remaining is None
+
+    engine.dispose()

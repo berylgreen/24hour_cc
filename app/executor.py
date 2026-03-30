@@ -10,6 +10,7 @@ from typing import Callable
 
 from sqlalchemy.orm import Session, sessionmaker
 
+from app.config import settings
 from app.models import Task, TaskLog
 
 DEFAULT_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
@@ -131,7 +132,7 @@ def execute_task(
     spec: RunnerTaskSpec,
     *,
     popen_factory: Callable[..., subprocess.Popen[str]] = subprocess.Popen,
-    heartbeat_interval_sec: float = 5.0,
+    heartbeat_interval_sec: float = settings.heartbeat_interval_sec,
     terminate_grace_sec: float = 5.0,
     monotonic_fn: Callable[[], float] = time.monotonic,
     sleep_fn: Callable[[float], None] = time.sleep,

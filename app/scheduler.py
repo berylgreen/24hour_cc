@@ -101,18 +101,32 @@ class Scheduler:
         self,
         *,
         session_factory: sessionmaker[Session],
-        execute_fn: Callable[[sessionmaker[Session], RunnerTaskSpec], int] = execute_task,
+        execute_fn: Callable[[sessionmaker[Session], RunnerTaskSpec], int] | None = None,
         stale_doing_sec: int = settings.stale_doing_sec,
         startup_grace_sec: int = settings.startup_grace_sec,
         cleanup_interval_sec: int = settings.cleanup_interval_sec,
+        task_timeout_sec: int = settings.task_timeout_sec,
+        heartbeat_interval_sec: int = settings.heartbeat_interval_sec,
         now_fn: Callable[[], datetime] = _utc_now,
         monotonic_fn: Callable[[], float] = time.monotonic,
     ) -> None:
         self.session_factory = session_factory
-        self.execute_fn = execute_fn
+        self.heartbeat_interval_sec = heartbeat_interval_sec
+        if execute_fn is None:
+            def _default_execute_fn(sf: sessionmaker[Session], spec: RunnerTaskSpec) -> int:
+                return execute_task(
+                    sf,
+                    spec,
+                    heartbeat_interval_sec=self.heartbeat_interval_sec,
+                )
+
+            self.execute_fn = _default_execute_fn
+        else:
+            self.execute_fn = execute_fn
         self.stale_doing_sec = stale_doing_sec
         self.startup_grace_sec = startup_grace_sec
         self.cleanup_interval_sec = cleanup_interval_sec
+        self.task_timeout_sec = task_timeout_sec
         self.now_fn = now_fn
         self.monotonic_fn = monotonic_fn
         self.started_at_mono = self.monotonic_fn()
@@ -180,7 +194,7 @@ class Scheduler:
                 title=task.title,
                 prompt=task.prompt,
                 runner=task.runner,
-                timeout=settings.task_timeout_sec,
+                timeout=self.task_timeout_sec,
             )
 
         self.execute_fn(self.session_factory, spec)
@@ -188,5 +202,8 @@ class Scheduler:
 
     def run_forever(self, *, tick_interval_sec: float, sleep_fn: Callable[[float], None] = time.sleep) -> None:
         while True:
-            self.tick()
+            try:
+                self.tick()
+            except Exception:
+                logger.exception("scheduler tick failed")
             sleep_fn(tick_interval_sec)

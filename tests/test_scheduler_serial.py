@@ -4,7 +4,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 from sqlalchemy import create_engine, select
-from sqlalchemy.exc import OperationalError
+from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.models import Base, Task
@@ -183,6 +183,30 @@ def test_claim_next_todo_raises_when_database_stays_locked(tmp_path):
         locker_conn.rollback()
         locker_conn.close()
         engine.dispose()
+
+
+def test_claim_next_todo_returns_none_on_single_doing_unique_conflict(tmp_path, monkeypatch):
+    engine, SessionLocal = _build_session_factory(tmp_path, "claim_unique_conflict.db")
+
+    with SessionLocal() as session:
+        session.add(Task(title="todo", prompt="p", runner="claude", status="todo", attempt=0))
+        session.commit()
+
+    with SessionLocal() as session:
+        real_execute = session.execute
+
+        def _execute_with_conflict(statement, params=None, *args, **kwargs):
+            sql = str(statement)
+            if "UPDATE tasks" in sql and "SET status = 'doing'" in sql:
+                raise IntegrityError("stmt", params, Exception("uq_tasks_single_doing"))
+            return real_execute(statement, params, *args, **kwargs)
+
+        monkeypatch.setattr(session, "execute", _execute_with_conflict)
+
+        claimed_id = claim_next_todo_task(session)
+
+    assert claimed_id is None
+    engine.dispose()
 
 
 def test_scheduler_tick_does_not_start_second_doing(tmp_path):

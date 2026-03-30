@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
+import importlib
 
+import pytest
 from sqlalchemy import create_engine, select
 from sqlalchemy.orm import sessionmaker
 
@@ -303,6 +305,71 @@ def test_scheduler_runs_log_cleanup_hourly(tmp_path):
     engine.dispose()
 
 
+def test_scheduler_run_forever_logs_and_continues_after_tick_exception(monkeypatch, tmp_path):
+    engine, SessionLocal = _build_session_factory(tmp_path, "recovery_tick_exception.db")
+
+    scheduler = Scheduler(session_factory=SessionLocal, execute_fn=_ExecuteSpy())
+
+    calls = {"count": 0}
+
+    def _raising_tick():
+        calls["count"] += 1
+        if calls["count"] == 1:
+            raise RuntimeError("tick boom")
+        return None
+
+    sleep_calls: list[float] = []
+
+    def _fake_sleep(sec: float) -> None:
+        sleep_calls.append(sec)
+        if len(sleep_calls) >= 2:
+            raise StopIteration
+
+    logged: list[str] = []
+
+    class _LoggerSpy:
+        def exception(self, msg, *args):
+            logged.append(msg % args if args else msg)
+
+    monkeypatch.setattr(scheduler, "tick", _raising_tick)
+    monkeypatch.setattr(scheduler_module, "logger", _LoggerSpy())
+
+    with pytest.raises(StopIteration):
+        scheduler.run_forever(tick_interval_sec=0.25, sleep_fn=_fake_sleep)
+
+    assert calls["count"] == 2
+    assert sleep_calls == [0.25, 0.25]
+    assert any("scheduler tick failed" in msg for msg in logged)
+
+    engine.dispose()
+
+
+def test_scheduler_uses_configured_heartbeat_interval_for_default_executor(monkeypatch, tmp_path):
+    engine, SessionLocal = _build_session_factory(tmp_path, "recovery_heartbeat_interval.db")
+
+    _insert_task(SessionLocal, title="todo", status="todo", attempt=0)
+
+    observed: dict[str, float | int | None] = {"heartbeat_interval_sec": None}
+
+    def _fake_execute_task(_session_factory, _spec, *, heartbeat_interval_sec, **_kwargs):
+        observed["heartbeat_interval_sec"] = heartbeat_interval_sec
+        return 0
+
+    monkeypatch.setattr(scheduler_module, "execute_task", _fake_execute_task)
+
+    scheduler = Scheduler(
+        session_factory=SessionLocal,
+        heartbeat_interval_sec=17,
+    )
+
+    claimed_task_id = scheduler.tick()
+
+    assert claimed_task_id is not None
+    assert observed["heartbeat_interval_sec"] == 17
+
+    engine.dispose()
+
+
 def test_scheduler_cleanup_failure_does_not_break_tick(monkeypatch, tmp_path):
     engine, SessionLocal = _build_session_factory(tmp_path, "recovery_cleanup_failure.db")
     now = datetime.now(timezone.utc)
@@ -339,5 +406,26 @@ def test_scheduler_cleanup_failure_does_not_break_tick(monkeypatch, tmp_path):
 
 
 def test_settings_defaults_match_task5_spec():
+    assert settings.scheduler_tick_sec == 3
+    assert settings.heartbeat_interval_sec == 10
     assert settings.stale_doing_sec == 60
     assert settings.task_timeout_sec == 7200
+
+
+def test_settings_reads_runtime_config_from_env(monkeypatch):
+    monkeypatch.setenv("DATABASE_URL", "sqlite:///./runtime-test.db")
+    monkeypatch.setenv("SCHEDULER_TICK_SEC", "9")
+    monkeypatch.setenv("HEARTBEAT_INTERVAL_SEC", "11")
+    monkeypatch.setenv("STALE_DOING_SEC", "77")
+    monkeypatch.setenv("TASK_TIMEOUT_SEC", "99")
+
+    import app.config as config_module
+
+    config_module = importlib.reload(config_module)
+    loaded = config_module.Settings()
+
+    assert loaded.database_url == "sqlite:///./runtime-test.db"
+    assert loaded.scheduler_tick_sec == 9
+    assert loaded.heartbeat_interval_sec == 11
+    assert loaded.stale_doing_sec == 77
+    assert loaded.task_timeout_sec == 99

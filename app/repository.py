@@ -3,13 +3,18 @@ from __future__ import annotations
 import time
 
 from sqlalchemy import text
-from sqlalchemy.exc import OperationalError
+from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm import Session
 
 
 def _is_database_locked_error(exc: OperationalError) -> bool:
     message = str(exc).lower()
     return "database is locked" in message
+
+
+def _is_single_doing_conflict(exc: IntegrityError) -> bool:
+    message = str(exc).lower()
+    return "uq_tasks_single_doing" in message or "unique constraint failed: tasks.status" in message
 
 
 def claim_next_todo_task(
@@ -67,6 +72,12 @@ def claim_next_todo_task(
 
             session.rollback()
             continue
+
+        except IntegrityError as exc:
+            session.rollback()
+            if _is_single_doing_conflict(exc):
+                return None
+            raise
 
         except OperationalError as exc:
             session.rollback()

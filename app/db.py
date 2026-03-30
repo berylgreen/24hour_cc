@@ -4,7 +4,7 @@ from sqlalchemy import create_engine, event
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session, sessionmaker
 
-DATABASE_URL = "sqlite:///./orchestrator.db"
+from app.config import settings
 
 
 @event.listens_for(Engine, "connect")
@@ -18,7 +18,7 @@ def _set_sqlite_pragma(dbapi_connection, connection_record) -> None:
         cursor.close()
 
 
-engine = create_engine(DATABASE_URL, future=True)
+engine = create_engine(settings.database_url, future=True)
 SessionLocal = sessionmaker(bind=engine, autocommit=False, autoflush=False, future=True)
 
 

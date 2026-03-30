@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import json
 import os
 import subprocess
+import threading
 import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -95,6 +97,17 @@ def _finalize_status(
         session.commit()
 
 
+def _build_runner_input_payload(spec: RunnerTaskSpec) -> str:
+    payload = {
+        "task_id": spec.task_id,
+        "title": spec.title,
+        "prompt": spec.prompt,
+        "runner": spec.runner,
+        "timeout": spec.timeout,
+    }
+    return json.dumps(payload, ensure_ascii=False) + "\n"
+
+
 def _drain_stream(
     session_factory: sessionmaker[Session],
     *,
@@ -140,9 +153,32 @@ def execute_task(
         )
 
         if process.stdin is not None:
-            process.stdin.write(spec.prompt)
+            process.stdin.write(_build_runner_input_payload(spec))
             process.stdin.flush()
             process.stdin.close()
+
+        stdout_thread = threading.Thread(
+            target=_drain_stream,
+            kwargs={
+                "session_factory": session_factory,
+                "task_id": spec.task_id,
+                "stream": process.stdout,
+                "level": "info",
+            },
+            daemon=True,
+        )
+        stderr_thread = threading.Thread(
+            target=_drain_stream,
+            kwargs={
+                "session_factory": session_factory,
+                "task_id": spec.task_id,
+                "stream": process.stderr,
+                "level": "error",
+            },
+            daemon=True,
+        )
+        stdout_thread.start()
+        stderr_thread.start()
 
         _update_heartbeat(session_factory, spec.task_id)
         start = monotonic_fn()
@@ -169,8 +205,8 @@ def execute_task(
 
             sleep_fn(0.05)
 
-        _drain_stream(session_factory, task_id=spec.task_id, stream=process.stdout, level="info")
-        _drain_stream(session_factory, task_id=spec.task_id, stream=process.stderr, level="error")
+        stdout_thread.join(timeout=1.0)
+        stderr_thread.join(timeout=1.0)
 
         exit_code = process.poll()
         if exit_code is None:
@@ -178,7 +214,7 @@ def execute_task(
 
         error_reason: str | None = None
         if timed_out:
-            error_reason = f"Runner timed out after {spec.timeout}s"
+            error_reason = "timeout"
         elif exit_code != 0:
             error_reason = f"Runner exited with code {exit_code}"
 

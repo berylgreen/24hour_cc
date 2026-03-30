@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import json
+import threading
+import time
 from datetime import datetime, timezone
 
 import pytest
@@ -60,6 +63,60 @@ class _FakeProcess:
 
     def wait(self, timeout: float | None = None) -> int:  # pragma: no cover
         return int(self._returncode or 0)
+
+
+class _BlockingLineStream:
+    def __init__(self) -> None:
+        self._lines: list[str] = []
+        self._closed = False
+        self._cv = threading.Condition()
+
+    def push(self, line: str) -> None:
+        with self._cv:
+            self._lines.append(line)
+            self._cv.notify_all()
+
+    def close(self) -> None:
+        with self._cv:
+            self._closed = True
+            self._cv.notify_all()
+
+    def __iter__(self):
+        return self
+
+    def __next__(self) -> str:
+        with self._cv:
+            while not self._lines and not self._closed:
+                self._cv.wait(timeout=0.05)
+            if self._lines:
+                return self._lines.pop(0)
+            raise StopIteration
+
+
+class _StreamingFakeProcess:
+    def __init__(self) -> None:
+        self.stdout = _BlockingLineStream()
+        self.stderr = _BlockingLineStream()
+        self.stdin = _DummyStdin()
+        self._returncode: int | None = None
+        self.terminated = False
+        self.killed = False
+
+    def poll(self) -> int | None:
+        return self._returncode
+
+    def finish(self, returncode: int) -> None:
+        self._returncode = returncode
+        self.stdout.close()
+        self.stderr.close()
+
+    def terminate(self) -> None:
+        self.terminated = True
+        self.finish(143)
+
+    def kill(self) -> None:
+        self.killed = True
+        self.finish(-9)
 
 
 class _AdvancingClock:
@@ -149,7 +206,7 @@ def test_execute_task_streams_logs_and_marks_done(tmp_path):
     proc = _FakeProcess(stdout_lines=["line-1\n", "line-2\n"], stderr_lines=["err-1\n"], returncode=0)
     popen_factory = _ProcessFactory(proc)
 
-    spec = _build_spec(task_id, prompt="hello from prompt", runner="claude", timeout=30)
+    spec = _build_spec(task_id, title="T", prompt="hello from prompt", runner="claude", timeout=30)
 
     exit_code = execute_task(
         SessionLocal,
@@ -162,7 +219,15 @@ def test_execute_task_streams_logs_and_marks_done(tmp_path):
     )
 
     assert exit_code == 0
-    assert proc.stdin.buffer == ["hello from prompt"]
+    assert len(proc.stdin.buffer) == 1
+    payload = json.loads(proc.stdin.buffer[0])
+    assert payload == {
+        "task_id": task_id,
+        "title": "T",
+        "prompt": "hello from prompt",
+        "runner": "claude",
+        "timeout": 30,
+    }
     assert proc.stdin.closed is True
     assert popen_factory.calls[0]["cmd"] == ["claude", "code", "--print", "--output-format", "text"]
     assert popen_factory.calls[0]["cwd"] == "/tmp"
@@ -179,6 +244,48 @@ def test_execute_task_streams_logs_and_marks_done(tmp_path):
         logs = session.scalars(select(TaskLog).where(TaskLog.task_id == task_id).order_by(TaskLog.id.asc())).all()
         assert [log.message for log in logs] == ["line-1", "line-2", "err-1"]
         assert [log.level for log in logs] == ["info", "info", "error"]
+
+    engine.dispose()
+
+
+def test_execute_task_streams_logs_continuously_before_exit(tmp_path):
+    engine, SessionLocal = _build_session_factory(tmp_path, "executor_continuous_stream.db")
+    task_id = _insert_doing_task(SessionLocal, runner="claude")
+    proc = _StreamingFakeProcess()
+    popen_factory = _ProcessFactory(proc)
+
+    spec = _build_spec(task_id, title="Live", prompt="p", runner="claude", timeout=30)
+
+    run_thread = threading.Thread(
+        target=execute_task,
+        args=(SessionLocal, spec),
+        kwargs={"runner_cwd": "/tmp", "popen_factory": popen_factory},
+    )
+    run_thread.start()
+
+    proc.stdout.push("live-line\n")
+
+    deadline = time.time() + 1.0
+    seen = False
+    while time.time() < deadline:
+        with SessionLocal() as session:
+            logs = session.scalars(select(TaskLog).where(TaskLog.task_id == task_id).order_by(TaskLog.id.asc())).all()
+            messages = [log.message for log in logs]
+            if "live-line" in messages:
+                seen = True
+                break
+        time.sleep(0.02)
+
+    assert seen is True
+
+    proc.finish(0)
+    run_thread.join(timeout=2.0)
+    assert run_thread.is_alive() is False
+
+    with SessionLocal() as session:
+        task = session.get(Task, task_id)
+        assert task is not None
+        assert task.status == "done"
 
     engine.dispose()
 
@@ -261,6 +368,6 @@ def test_execute_task_timeout_uses_sigterm_then_sigkill(tmp_path):
         task = session.get(Task, task_id)
         assert task is not None
         assert task.status == "blocked"
-        assert "timed out" in (task.error_reason or "")
+        assert task.error_reason == "timeout"
 
     engine.dispose()

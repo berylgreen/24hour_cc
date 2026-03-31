@@ -18,6 +18,7 @@ class TaskRunner(str, enum.Enum):
 class TaskStatus(str, enum.Enum):
     TODO = "todo"
     DOING = "doing"
+    WAITING_INPUT = "waiting_input"
     BLOCKED = "blocked"
     DONE = "done"
 
@@ -31,13 +32,14 @@ class TaskLogSource(str, enum.Enum):
     SCHEDULER = "scheduler"
     EXECUTOR = "executor"
     RUNNER = "runner"
+    USER = "user"
 
 
 class Task(Base):
     __tablename__ = "tasks"
     __table_args__ = (
         CheckConstraint("runner IN ('claude', 'codex')", name="ck_tasks_runner"),
-        CheckConstraint("status IN ('todo', 'doing', 'blocked', 'done')", name="ck_tasks_status"),
+        CheckConstraint("status IN ('todo', 'doing', 'waiting_input', 'blocked', 'done')", name="ck_tasks_status"),
         Index("idx_tasks_status_created_at", "status", "created_at"),
         Index("idx_tasks_created_at", "created_at"),
         Index(
@@ -45,6 +47,12 @@ class Task(Base):
             "status",
             unique=True,
             sqlite_where=text("status = 'doing'"),
+        ),
+        Index(
+            "uq_tasks_single_waiting_input",
+            "status",
+            unique=True,
+            sqlite_where=text("status = 'waiting_input'"),
         ),
     )
 
@@ -58,6 +66,10 @@ class Task(Base):
     max_attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=3)
     error_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
     heartbeat_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    input_requested_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    input_answered_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    pending_question: Mapped[str | None] = mapped_column(Text, nullable=True)
+    pending_answer: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc)
     )
@@ -71,7 +83,7 @@ class TaskLog(Base):
     __tablename__ = "task_logs"
     __table_args__ = (
         CheckConstraint("level IN ('info', 'error')", name="ck_task_logs_level"),
-        CheckConstraint("source IN ('scheduler', 'executor', 'runner')", name="ck_task_logs_source"),
+        CheckConstraint("source IN ('scheduler', 'executor', 'runner', 'user')", name="ck_task_logs_source"),
         Index("idx_task_logs_task_id_id", "task_id", "id"),
         {"sqlite_autoincrement": True},
     )

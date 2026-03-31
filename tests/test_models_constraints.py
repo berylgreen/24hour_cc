@@ -10,7 +10,7 @@ from app.models import Base, Task, TaskLog, TaskStatus
 
 
 def test_status_enum_contains_required_states():
-    assert {s.value for s in TaskStatus} == {"todo", "doing", "blocked", "done"}
+    assert {s.value for s in TaskStatus} == {"todo", "doing", "waiting_input", "blocked", "done"}
 
 
 def test_tasks_table_has_required_indexes_and_partial_unique_constraint():
@@ -112,6 +112,36 @@ def test_tasks_table_enforces_single_doing_task():
         try:
             session.commit()
             assert False, "expected unique partial index to reject second doing task"
+        except IntegrityError:
+            session.rollback()
+
+
+def test_tasks_table_enforces_single_waiting_input_task():
+    engine = create_engine("sqlite+pysqlite:///:memory:", future=True)
+    Base.metadata.create_all(engine)
+
+    with Session(engine) as session:
+        session.add(
+            Task(
+                title="first",
+                prompt="p1",
+                runner="claude",
+                status="waiting_input",
+            )
+        )
+        session.commit()
+
+        session.add(
+            Task(
+                title="second",
+                prompt="p2",
+                runner="codex",
+                status="waiting_input",
+            )
+        )
+        try:
+            session.commit()
+            assert False, "expected unique partial index to reject second waiting_input task"
         except IntegrityError:
             session.rollback()
 

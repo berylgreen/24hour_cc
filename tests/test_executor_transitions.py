@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import subprocess
 import threading
 import time
 from datetime import datetime, timezone
@@ -8,7 +9,14 @@ import pytest
 from sqlalchemy import create_engine, select
 from sqlalchemy.orm import Session, sessionmaker
 
-from app.executor import DEFAULT_PATH, DEFAULT_RUNNER_CWD, RunnerTaskSpec, build_runner_command, execute_task
+from app.executor import (
+    DEFAULT_PATH,
+    DEFAULT_RUNNER_CWD,
+    RUNNER_INPUT_PROTOCOL_INSTRUCTION,
+    RunnerTaskSpec,
+    build_runner_command,
+    execute_task,
+)
 from app.models import Base, Task, TaskLog
 
 
@@ -193,7 +201,8 @@ def test_runner_task_spec_contract_is_complete():
 
 
 def test_build_runner_command_maps_runner_contract():
-    assert build_runner_command("claude") == ["claude", "code", "--print", "--output-format", "text"]
+    assert build_runner_command("claude") == ["claude", "--print", "--output-format", "text"]
+    assert build_runner_command("claude", prompt="hello") == ["claude", "--print", "--output-format", "text", "hello"]
     assert build_runner_command("codex") == ["codex", "exec"]
     with pytest.raises(ValueError, match="Unsupported runner"):
         build_runner_command("unknown")
@@ -217,9 +226,11 @@ def test_execute_task_streams_logs_and_marks_done(tmp_path):
     )
 
     assert exit_code == 0
-    assert proc.stdin.buffer == ["hello from prompt"]
+    assert popen_factory.calls[0]["stdin"] == subprocess.DEVNULL
     assert proc.stdin.closed is True
-    assert popen_factory.calls[0]["cmd"] == ["claude", "code", "--print", "--output-format", "text"]
+    assert "hello from prompt" in popen_factory.calls[0]["cmd"][-1]
+    assert RUNNER_INPUT_PROTOCOL_INSTRUCTION in popen_factory.calls[0]["cmd"][-1]
+    assert popen_factory.calls[0]["cmd"][0:4] == ["claude", "--print", "--output-format", "text"]
     assert popen_factory.calls[0]["cwd"] == DEFAULT_RUNNER_CWD
     assert popen_factory.calls[0]["env"]["PATH"] == DEFAULT_PATH
     assert popen_factory.calls[0]["env"]["ORCH_TASK_ID"] == task_id
@@ -360,5 +371,82 @@ def test_execute_task_timeout_uses_sigterm_then_sigkill(tmp_path):
         assert task is not None
         assert task.status == "blocked"
         assert task.error_reason == "timeout"
+
+    engine.dispose()
+
+
+def test_execute_task_enters_waiting_input_when_marker_is_emitted(tmp_path):
+    engine, SessionLocal = _build_session_factory(tmp_path, "executor_waiting_input.db")
+    task_id = _insert_doing_task(SessionLocal, runner="claude")
+    proc = _StreamingFakeProcess()
+    popen_factory = _ProcessFactory(proc)
+
+    spec = _build_spec(task_id, title="ask", prompt="p", runner="claude", timeout=60)
+
+    run_thread = threading.Thread(
+        target=execute_task,
+        args=(SessionLocal, spec),
+        kwargs={"popen_factory": popen_factory},
+        daemon=True,
+    )
+    run_thread.start()
+
+    proc.stdout.push("ORCH_INPUT_REQUEST:Please confirm\n")
+
+    deadline = time.time() + 1.5
+    observed_waiting = False
+    while time.time() < deadline:
+        with SessionLocal() as session:
+            task = session.get(Task, task_id)
+            if task is not None and task.status == "waiting_input":
+                observed_waiting = True
+                break
+        time.sleep(0.02)
+
+    with SessionLocal() as session:
+        task = session.get(Task, task_id)
+        assert task is not None
+        task.pending_answer = "confirmed"
+        session.commit()
+
+    proc.finish(0)
+    run_thread.join(timeout=2.0)
+
+    assert observed_waiting is True
+    assert run_thread.is_alive() is False
+
+    with SessionLocal() as session:
+        task = session.get(Task, task_id)
+        assert task is not None
+        assert task.status == "done"
+
+    engine.dispose()
+
+
+def test_execute_task_keeps_waiting_input_if_runner_exits_after_marker(tmp_path):
+    engine, SessionLocal = _build_session_factory(tmp_path, "executor_waiting_input_exit.db")
+    task_id = _insert_doing_task(SessionLocal, runner="claude")
+    proc = _FakeProcess(
+        stdout_lines=["ORCH_INPUT_REQUEST:Need your choice\n"],
+        stderr_lines=[],
+        returncode=0,
+    )
+
+    exit_code = execute_task(
+        SessionLocal,
+        _build_spec(task_id, title="ask", prompt="p", runner="claude", timeout=60),
+        popen_factory=_ProcessFactory(proc),
+        monotonic_fn=_AdvancingClock(step=1.0).monotonic,
+        sleep_fn=lambda _s: None,
+    )
+
+    assert exit_code == 0
+
+    with SessionLocal() as session:
+        task = session.get(Task, task_id)
+        assert task is not None
+        assert task.status == "waiting_input"
+        assert task.pending_question == "Need your choice"
+        assert task.finished_at is None
 
     engine.dispose()

@@ -10,7 +10,12 @@ from sqlalchemy.orm import sessionmaker
 import app.scheduler as scheduler_module
 from app.config import settings
 from app.models import Base, Task, TaskLog
-from app.scheduler import Scheduler, cleanup_task_logs, mark_stale_doing_as_blocked
+from app.scheduler import (
+    Scheduler,
+    cleanup_task_logs,
+    mark_expired_waiting_input_as_blocked,
+    mark_stale_doing_as_blocked,
+)
 
 
 class _FakeClock:
@@ -103,6 +108,61 @@ def test_mark_stale_doing_as_blocked_uses_coalesce_heartbeat_and_started_at(tmp_
     engine.dispose()
 
 
+def test_mark_stale_doing_does_not_block_waiting_input(tmp_path):
+    engine, SessionLocal = _build_session_factory(tmp_path, "recovery_waiting_not_stale_doing.db")
+    now = datetime.now(timezone.utc)
+
+    waiting_id = _insert_task(
+        SessionLocal,
+        status="waiting_input",
+        attempt=1,
+        started_at=now - timedelta(seconds=300),
+        heartbeat_at=now - timedelta(seconds=300),
+    )
+
+    with SessionLocal() as session:
+        changed = mark_stale_doing_as_blocked(session, stale_doing_sec=30, now=now)
+    assert changed == 0
+
+    with SessionLocal() as session:
+        waiting_task = session.get(Task, waiting_id)
+        assert waiting_task is not None
+        assert waiting_task.status == "waiting_input"
+
+    engine.dispose()
+
+
+def test_mark_expired_waiting_input_as_blocked_by_input_requested_at(tmp_path):
+    engine, SessionLocal = _build_session_factory(tmp_path, "recovery_waiting_input_timeout.db")
+    now = datetime.now(timezone.utc)
+
+    waiting_id = _insert_task(
+        SessionLocal,
+        status="waiting_input",
+        attempt=1,
+        started_at=now - timedelta(seconds=600),
+        heartbeat_at=now - timedelta(seconds=600),
+    )
+
+    with SessionLocal() as session:
+        task = session.get(Task, waiting_id)
+        assert task is not None
+        task.input_requested_at = now - timedelta(seconds=700)
+        session.commit()
+
+    with SessionLocal() as session:
+        changed = mark_expired_waiting_input_as_blocked(session, input_wait_timeout_sec=600, now=now)
+    assert changed == 1
+
+    with SessionLocal() as session:
+        task = session.get(Task, waiting_id)
+        assert task is not None
+        assert task.status == "blocked"
+        assert task.error_reason == "input_timeout"
+
+    engine.dispose()
+
+
 def test_scheduler_applies_startup_grace_before_stale_sweep(tmp_path):
     engine, SessionLocal = _build_session_factory(tmp_path, "recovery_grace.db")
     now = datetime.now(timezone.utc)
@@ -156,6 +216,32 @@ def test_scheduler_single_doing_gate_skips_claim_and_execute(tmp_path):
         attempt=1,
         started_at=now - timedelta(seconds=5),
         heartbeat_at=now - timedelta(seconds=1),
+    )
+    todo_id = _insert_task(SessionLocal, title="todo", status="todo", attempt=0)
+
+    execute_spy = _ExecuteSpy()
+    scheduler = Scheduler(session_factory=SessionLocal, execute_fn=execute_spy)
+
+    scheduler.tick()
+
+    with SessionLocal() as session:
+        todo_task = session.get(Task, todo_id)
+        assert todo_task is not None
+        assert todo_task.status == "todo"
+        assert todo_task.attempt == 0
+
+    assert execute_spy.calls == 0
+    engine.dispose()
+
+
+def test_scheduler_waiting_input_gate_skips_claim_and_execute(tmp_path):
+    engine, SessionLocal = _build_session_factory(tmp_path, "recovery_waiting_input_gate.db")
+
+    _insert_task(
+        SessionLocal,
+        title="already-waiting",
+        status="waiting_input",
+        attempt=1,
     )
     todo_id = _insert_task(SessionLocal, title="todo", status="todo", attempt=0)
 

@@ -1,12 +1,15 @@
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from datetime import datetime, timezone
+
+from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.db import get_db_session
 from app.models import Task, TaskLog, TaskStatus
 from app.schemas import (
+    TaskAnswerRequest,
     TaskCreateRequest,
     TaskListResponse,
     TaskLogResponse,
@@ -29,6 +32,10 @@ def _to_task_response(task: Task) -> TaskResponse:
         max_attempts=task.max_attempts,
         error_reason=task.error_reason,
         heartbeat_at=task.heartbeat_at,
+        input_requested_at=task.input_requested_at,
+        input_answered_at=task.input_answered_at,
+        pending_question=task.pending_question,
+        pending_answer=task.pending_answer,
         created_at=task.created_at,
         started_at=task.started_at,
         finished_at=task.finished_at,
@@ -53,7 +60,7 @@ def create_task(payload: TaskCreateRequest, db: Session = Depends(get_db_session
 
 @router.get("/tasks", response_model=TaskListResponse)
 def list_tasks(
-    status_filter: str | None = Query(default=None, alias="status", pattern="^(todo|doing|blocked|done)$"),
+    status_filter: str | None = Query(default=None, alias="status", pattern="^(todo|doing|waiting_input|blocked|done)$"),
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=20, ge=1, le=100),
     db: Session = Depends(get_db_session),
@@ -143,6 +150,62 @@ def retry_task(task_id: str, db: Session = Depends(get_db_session)) -> TaskRespo
     task.started_at = None
     task.finished_at = None
     task.heartbeat_at = None
+    task.input_requested_at = None
+    task.input_answered_at = None
+    task.pending_question = None
+    task.pending_answer = None
     db.commit()
     db.refresh(task)
     return _to_task_response(task)
+
+
+@router.post("/tasks/{task_id}/answer", response_model=TaskResponse)
+def answer_task(task_id: str, payload: TaskAnswerRequest, db: Session = Depends(get_db_session)) -> TaskResponse:
+    task = db.get(Task, task_id)
+    if task is None:
+        raise HTTPException(status_code=404, detail="task_not_found")
+
+    if task.status != TaskStatus.WAITING_INPUT.value:
+        raise HTTPException(status_code=409, detail="task_not_waiting_input")
+
+    answered_at = datetime.now(timezone.utc)
+    question = task.pending_question or "(no question captured)"
+
+    if task.runner == "claude":
+        task.prompt = (
+            f"{task.prompt}\n\n"
+            f"Previous runner question: {question}\n"
+            f"User answer: {payload.answer}\n"
+            "Continue from this context. If you need more user input, emit ORCH_INPUT_REQUEST:<question>."
+        )
+        task.status = TaskStatus.TODO.value
+        task.progress_text = "Queued"
+        task.started_at = None
+        task.finished_at = None
+        task.heartbeat_at = None
+        task.pending_question = None
+        task.pending_answer = None
+        task.input_requested_at = None
+        task.input_answered_at = answered_at
+    else:
+        task.pending_answer = payload.answer
+        task.input_answered_at = answered_at
+
+    db.add(TaskLog(task_id=task.id, level="info", source="user", message=f"answered: {payload.answer}"))
+    db.commit()
+    db.refresh(task)
+    return _to_task_response(task)
+
+
+@router.delete("/tasks/{task_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_task(task_id: str, db: Session = Depends(get_db_session)) -> Response:
+    task = db.get(Task, task_id)
+    if task is None:
+        raise HTTPException(status_code=404, detail="task_not_found")
+
+    if task.status in {TaskStatus.DOING.value, TaskStatus.WAITING_INPUT.value}:
+        raise HTTPException(status_code=409, detail="task_active_cannot_delete")
+
+    db.delete(task)
+    db.commit()
+    return Response(status_code=status.HTTP_204_NO_CONTENT)

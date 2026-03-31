@@ -34,6 +34,17 @@
 - [x] 修改 `app/main.py` 挂载 UI 路由与静态文件
 - [x] 运行 Task 7 聚焦测试并确认通过
 
+## Task 8 Plan（waiting_input 交互闭环）
+
+- [x] 先补齐 waiting_input 相关失败测试（models/scheduler/recovery/executor/api/ui）
+- [x] 扩展模型与迁移：`waiting_input` 状态、问答字段、`task_logs.source=user`
+- [x] 扩展执行器：识别 `ORCH_INPUT_REQUEST:`、进入 waiting、读取回答、恢复执行
+- [x] 增加输入等待超时（10 分钟默认）：`input_timeout` 后收敛 blocked
+- [x] 扩展调度器门控：`doing|waiting_input` 均视为 active
+- [x] 扩展 API：`POST /api/tasks/{id}/answer`
+- [x] 扩展 UI：任务详情展示问题并提交回答，轮询任务详情+日志
+- [x] 回归验证：全量测试通过
+
 ## Review
 
 - Task 6 API 已按范围完成：`POST /api/tasks`、`GET /api/tasks`、`GET /api/tasks/{id}`、`GET /api/tasks/{id}/logs`、`POST /api/tasks/{id}/retry`。
@@ -42,3 +53,5 @@
 - Task 6 聚焦测试通过（12 passed）。
 - Task 7 UI 已按范围完成：任务列表、创建页、详情页（2s 日志轮询）与 blocked 重试动作。
 - Task 7 聚焦测试通过（4 passed）。
+- Task 8 已完成 waiting_input 交互闭环：显式标记触发暂停、用户回答继续、超时自动阻塞、调度占用门控。
+- Task 8 全量测试通过（`pytest -v tests`，60 passed）。

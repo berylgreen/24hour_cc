@@ -55,6 +55,10 @@ def _insert_task(
     started_at: datetime | None = None,
     finished_at: datetime | None = None,
     heartbeat_at: datetime | None = None,
+    input_requested_at: datetime | None = None,
+    input_answered_at: datetime | None = None,
+    pending_question: str | None = None,
+    pending_answer: str | None = None,
     attempt: int = 0,
     max_attempts: int = 3,
     error_reason: str | None = None,
@@ -72,6 +76,10 @@ def _insert_task(
             started_at=started_at,
             finished_at=finished_at,
             heartbeat_at=heartbeat_at,
+            input_requested_at=input_requested_at,
+            input_answered_at=input_answered_at,
+            pending_question=pending_question,
+            pending_answer=pending_answer,
         )
         session.add(task)
         session.commit()
@@ -235,6 +243,135 @@ def test_retry_task_exhausted_marks_reason(client: TestClient, session_factory: 
         assert refreshed.error_reason == "retry_exhausted"
 
 
+def test_get_task_includes_waiting_input_fields(client: TestClient, session_factory: sessionmaker[Session]):
+    now = datetime.now(timezone.utc)
+    task = _insert_task(
+        session_factory,
+        title="needs-answer",
+        status="waiting_input",
+        pending_question="confirm deploy?",
+        pending_answer=None,
+        input_requested_at=now,
+        input_answered_at=None,
+    )
+
+    response = client.get(f"/api/tasks/{task.id}")
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["status"] == "waiting_input"
+    assert payload["pending_question"] == "confirm deploy?"
+    assert payload["pending_answer"] is None
+    assert payload["input_requested_at"] is not None
+    assert payload["input_answered_at"] is None
+
+
+def test_answer_task_accepts_answer_for_waiting_input(client: TestClient, session_factory: sessionmaker[Session]):
+    task = _insert_task(
+        session_factory,
+        title="needs-answer",
+        status="waiting_input",
+        pending_question="What next?",
+        pending_answer=None,
+    )
+
+    response = client.post(f"/api/tasks/{task.id}/answer", json={"answer": "continue"})
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["status"] == "todo"
+    assert payload["pending_answer"] is None
+    assert payload["pending_question"] is None
+    assert payload["input_answered_at"] is not None
+
+    with session_factory() as session:
+        refreshed = session.get(Task, task.id)
+        assert refreshed is not None
+        assert refreshed.status == "todo"
+        assert refreshed.pending_answer is None
+        assert refreshed.pending_question is None
+        assert refreshed.input_answered_at is not None
+        assert "User answer: continue" in refreshed.prompt
+
+
+def test_answer_task_rejects_non_waiting_status(client: TestClient, session_factory: sessionmaker[Session]):
+    task = _insert_task(session_factory, title="done-task", status="done")
+
+    response = client.post(f"/api/tasks/{task.id}/answer", json={"answer": "x"})
+
+    assert response.status_code == 409
+
+
+def test_answer_task_requires_non_empty_answer(client: TestClient, session_factory: sessionmaker[Session]):
+    task = _insert_task(session_factory, title="needs-answer", status="waiting_input")
+
+    response = client.post(f"/api/tasks/{task.id}/answer", json={"answer": ""})
+
+    assert response.status_code == 422
+
+
+def test_delete_task_success(client: TestClient, session_factory: sessionmaker[Session]):
+    task = _insert_task(session_factory, title="to-delete", status="done")
+
+    response = client.delete(f"/api/tasks/{task.id}")
+
+    assert response.status_code == 204
+    assert client.get(f"/api/tasks/{task.id}").status_code == 404
+
+
+def test_delete_task_not_found(client: TestClient):
+    response = client.delete("/api/tasks/9aa8f670-5d5f-4eea-a57f-8155e8f38323")
+
+    assert response.status_code == 404
+
+
+def test_delete_task_conflict_for_active_status(client: TestClient, session_factory: sessionmaker[Session]):
+    doing_task = _insert_task(session_factory, title="doing-task", status="doing")
+    waiting_task = _insert_task(session_factory, title="waiting-task", status="waiting_input")
+
+    assert client.delete(f"/api/tasks/{doing_task.id}").status_code == 409
+    assert client.delete(f"/api/tasks/{waiting_task.id}").status_code == 409
+
+
+def test_ui_delete_action_removes_task_and_redirects_to_list(client: TestClient, session_factory: sessionmaker[Session]):
+    task = _insert_task(session_factory, title="delete-ui", status="done")
+
+    response = client.post(f"/tasks/{task.id}/delete", follow_redirects=False)
+
+    assert response.status_code == 303
+    assert response.headers["location"] == "/tasks"
+    assert client.get(f"/api/tasks/{task.id}").status_code == 404
+
+
+def test_ui_delete_action_conflict_for_active_status(client: TestClient, session_factory: sessionmaker[Session]):
+    task = _insert_task(session_factory, title="delete-active", status="doing")
+
+    response = client.post(f"/tasks/{task.id}/delete", follow_redirects=False)
+
+    assert response.status_code == 409
+
+
+def test_ui_delete_button_visibility_by_status(client: TestClient, session_factory: sessionmaker[Session]):
+    todo = _insert_task(session_factory, title="todo-del", status="todo")
+    blocked = _insert_task(session_factory, title="blocked-del", status="blocked")
+    done = _insert_task(session_factory, title="done-del", status="done")
+    _insert_task(session_factory, title="doing-del", status="doing")
+    waiting = _insert_task(session_factory, title="waiting-del", status="waiting_input")
+
+    tasks_page = client.get("/tasks")
+    assert tasks_page.status_code == 200
+    assert f"/tasks/{todo.id}/delete" in tasks_page.text
+    assert f"/tasks/{blocked.id}/delete" in tasks_page.text
+    assert f"/tasks/{done.id}/delete" in tasks_page.text
+    assert f"/tasks/{waiting.id}/delete" not in tasks_page.text
+
+    detail_done = client.get(f"/tasks/{done.id}")
+    assert f"/tasks/{done.id}/delete" in detail_done.text
+
+    detail_waiting = client.get(f"/tasks/{waiting.id}")
+    assert f"/tasks/{waiting.id}/delete" not in detail_waiting.text
+
+
 def test_ui_tasks_list_renders_required_spec_columns_and_supports_status_filter(
     client: TestClient, session_factory: sessionmaker[Session]
 ):
@@ -293,7 +430,51 @@ def test_ui_task_detail_contains_timeline_and_log_polling_endpoint(
     assert "started_at:" in response.text
     assert "finished_at:" in response.text
     assert f"/api/tasks/{task.id}/logs" in response.text
+    assert f"/api/tasks/{task.id}" in response.text
     assert "setInterval" in response.text
+
+
+def test_ui_task_detail_shows_waiting_input_panel(client: TestClient, session_factory: sessionmaker[Session]):
+    task = _insert_task(
+        session_factory,
+        title="waiting-ui",
+        status="waiting_input",
+        pending_question="Please choose",
+    )
+
+    response = client.get(f"/tasks/{task.id}")
+
+    assert response.status_code == 200
+    assert "Waiting for Your Input" in response.text
+    assert "Please choose" in response.text
+    assert f"/tasks/{task.id}/answer" in response.text
+
+
+def test_ui_answer_action_sets_pending_answer(client: TestClient, session_factory: sessionmaker[Session]):
+    task = _insert_task(
+        session_factory,
+        title="waiting-ui",
+        status="waiting_input",
+        pending_question="Please choose",
+    )
+
+    response = client.post(
+        f"/tasks/{task.id}/answer",
+        data={"answer": "continue"},
+        follow_redirects=False,
+    )
+
+    assert response.status_code == 303
+    assert response.headers["location"] == f"/tasks/{task.id}"
+
+    with session_factory() as session:
+        refreshed = session.get(Task, task.id)
+        assert refreshed is not None
+        assert refreshed.status == "todo"
+        assert refreshed.pending_answer is None
+        assert refreshed.pending_question is None
+        assert refreshed.input_answered_at is not None
+        assert "User answer: continue" in refreshed.prompt
 
 
 def test_ui_retry_action_requeues_blocked_task(client: TestClient, session_factory: sessionmaker[Session]):

@@ -47,6 +47,32 @@ def mark_stale_doing_as_blocked(
     return int(result.rowcount or 0)
 
 
+def mark_expired_waiting_input_as_blocked(
+    session: Session,
+    *,
+    input_wait_timeout_sec: int = settings.input_wait_timeout_sec,
+    now: datetime | None = None,
+) -> int:
+    now = now or _utc_now()
+    expired_before = now - timedelta(seconds=input_wait_timeout_sec)
+    result = session.execute(
+        text(
+            """
+            UPDATE tasks
+            SET status = 'blocked',
+                error_reason = 'input_timeout',
+                finished_at = :now
+            WHERE status = 'waiting_input'
+              AND input_requested_at IS NOT NULL
+              AND input_requested_at <= :expired_before
+            """
+        ),
+        {"now": now, "expired_before": expired_before},
+    )
+    session.commit()
+    return int(result.rowcount or 0)
+
+
 def cleanup_task_logs(
     session: Session,
     *,
@@ -118,6 +144,7 @@ class Scheduler:
                     sf,
                     spec,
                     heartbeat_interval_sec=self.heartbeat_interval_sec,
+                    input_wait_timeout_sec=settings.input_wait_timeout_sec,
                 )
 
             self.execute_fn = _default_execute_fn
@@ -153,6 +180,18 @@ class Scheduler:
                     recovered_count,
                 )
 
+            with self.session_factory() as session:
+                expired_waiting_count = mark_expired_waiting_input_as_blocked(
+                    session,
+                    input_wait_timeout_sec=settings.input_wait_timeout_sec,
+                    now=now,
+                )
+            if expired_waiting_count > 0:
+                logger.info(
+                    "input timeout moved tasks from waiting_input to blocked (count=%s)",
+                    expired_waiting_count,
+                )
+
         if now_mono >= self.next_cleanup_at_mono:
             try:
                 with self.session_factory() as session:
@@ -169,7 +208,7 @@ class Scheduler:
                         """
                         SELECT id
                         FROM tasks
-                        WHERE status = 'doing'
+                        WHERE status IN ('doing', 'waiting_input')
                         LIMIT 1
                         """
                     )

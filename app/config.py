@@ -20,6 +20,7 @@ class Settings:
     heartbeat_interval_sec: int = _get_env_int("HEARTBEAT_INTERVAL_SEC", 10)
     task_timeout_sec: int = _get_env_int("TASK_TIMEOUT_SEC", 7200)
     stale_doing_sec: int = _get_env_int("STALE_DOING_SEC", 60)
+    input_wait_timeout_sec: int = _get_env_int("INPUT_WAIT_TIMEOUT_SEC", 600)
     startup_grace_sec: int = 15
     cleanup_interval_sec: int = 3600
     log_retention_days: int = 14

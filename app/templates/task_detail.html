@@ -9,7 +9,7 @@
   <p><strong>Status:</strong> <span id="status-value">{{ task.status }}</span></p>
   <p><strong>Runner:</strong> {{ task.runner }}</p>
   <p><strong>Attempt:</strong> {{ task.attempt }} / {{ task.max_attempts }}</p>
-  <p><strong>Progress:</strong> {{ task.progress_text }}</p>
+  <p><strong>Progress:</strong> <span id="progress-text">{{ task.progress_text }}</span></p>
   {% if task.error_reason %}
   <p><strong>Error:</strong> {{ task.error_reason }}</p>
   {% endif %}
@@ -19,6 +19,20 @@
     <button type="submit">Retry</button>
   </form>
   {% endif %}
+  {% if task.status in ["todo", "blocked", "done"] %}
+  <form method="post" action="/tasks/{{ task.id }}/delete" class="inline-form">
+    <button type="submit">Delete</button>
+  </form>
+  {% endif %}
+</section>
+
+<section id="waiting-input-panel" {% if task.status != "waiting_input" %}style="display:none"{% endif %}>
+  <h3>Waiting for Your Input</h3>
+  <p><strong>Question:</strong> <span id="pending-question">{{ task.pending_question or "-" }}</span></p>
+  <form method="post" action="/tasks/{{ task.id }}/answer">
+    <textarea name="answer" rows="4" cols="80" required></textarea>
+    <div><button type="submit">Submit Answer</button></div>
+  </form>
 </section>
 
 <section>
@@ -42,7 +56,12 @@
 
 <script>
   const logsElement = document.getElementById('logs');
+  const statusElement = document.getElementById('status-value');
+  const progressElement = document.getElementById('progress-text');
+  const waitingPanel = document.getElementById('waiting-input-panel');
+  const pendingQuestionElement = document.getElementById('pending-question');
   const logsEndpoint = '/api/tasks/{{ task.id }}/logs';
+  const taskEndpoint = '/api/tasks/{{ task.id }}';
   let sinceId = 0;
 
   async function pollLogs() {
@@ -60,7 +79,29 @@
     }
   }
 
+  async function pollTask() {
+    const response = await fetch(taskEndpoint);
+    if (!response.ok) {
+      return;
+    }
+
+    const task = await response.json();
+    statusElement.textContent = task.status;
+    progressElement.textContent = task.progress_text;
+
+    if (task.status === 'waiting_input') {
+      waitingPanel.style.display = '';
+      pendingQuestionElement.textContent = task.pending_question || '-';
+    } else {
+      waitingPanel.style.display = 'none';
+    }
+  }
+
   pollLogs();
-  setInterval(pollLogs, 2000);
+  pollTask();
+  setInterval(() => {
+    pollLogs();
+    pollTask();
+  }, 2000);
 </script>
 {% endblock %}

@@ -241,3 +241,31 @@ def test_scheduler_tick_does_not_start_second_doing(tmp_path):
         assert len(todo_tasks) == 1
 
     engine.dispose()
+
+
+def test_scheduler_tick_does_not_start_when_waiting_input_exists(tmp_path):
+    engine, SessionLocal = _build_session_factory(tmp_path, "scheduler_waiting_input_gate.db")
+
+    with SessionLocal() as session:
+        session.add(Task(title="waiting", prompt="q", runner="claude", status="waiting_input", attempt=1))
+        session.add(Task(title="todo", prompt="p", runner="codex", status="todo", attempt=0))
+        session.commit()
+
+    execute_calls = {"count": 0}
+
+    def _no_execute(_session_factory, _spec):
+        execute_calls["count"] += 1
+        return 0
+
+    scheduler = Scheduler(session_factory=SessionLocal, execute_fn=_no_execute)
+    claimed = scheduler.tick()
+
+    assert claimed is None
+    assert execute_calls["count"] == 0
+
+    with SessionLocal() as session:
+        todo_tasks = session.scalars(select(Task).where(Task.status == "todo")).all()
+        assert len(todo_tasks) == 1
+        assert todo_tasks[0].attempt == 0
+
+    engine.dispose()

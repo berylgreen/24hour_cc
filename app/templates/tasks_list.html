@@ -45,6 +45,11 @@
           <button type="submit">Retry</button>
         </form>
         {% endif %}
+        {% if task.status in ["todo", "blocked", "done"] %}
+        <form method="post" action="/tasks/{{ task.id }}/delete" class="inline-form">
+          <button type="submit">Delete</button>
+        </form>
+        {% endif %}
       </td>
     </tr>
     {% endfor %}
